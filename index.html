@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>비밀 사진함</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font-family:system-ui,sans-serif;background:#14171c;color:#eef1f5}
+#login{max-width:340px;margin:20vh auto 0;padding:20px;display:grid;gap:12px}
+h1{font-size:22px;margin:0}
+p{margin:0;color:#aab3c0;line-height:1.5}
+input,button,.btn{font:inherit;padding:12px 14px;border-radius:10px;border:1px solid #39414d;background:#20252d;color:inherit}
+button,.btn{cursor:pointer}
+.main{background:#3fb68b;border-color:#3fb68b;color:#08150f;font-weight:600}
+header{position:sticky;top:0;display:flex;gap:8px;align-items:center;padding:12px;background:#14171c}
+header h1{flex:1;font-size:18px}
+#msg{padding:0 12px 12px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:4px;padding:0 4px}
+#grid button{padding:0;border:0;aspect-ratio:1;overflow:hidden;border-radius:4px}
+#grid img{width:100%;height:100%;object-fit:cover;display:block}
+#view{position:fixed;inset:0;background:#000;display:flex;flex-direction:column}
+#view img{flex:1;min-height:0;width:100%;object-fit:contain}
+#view div{display:flex;gap:8px;padding:12px;justify-content:center}
+</style>
+</head>
+<body>
+<form id="login">
+  <h1>비밀 사진함</h1>
+  <p id="info">불러오는 중…</p>
+  <input id="pw" type="password" placeholder="비밀번호" aria-label="비밀번호" required>
+  <input id="pw2" type="password" placeholder="비밀번호 확인" aria-label="비밀번호 확인" hidden>
+  <button id="go" class="main" disabled>열기</button>
+</form>
+
+<main id="app" hidden>
+  <header>
+    <h1>내 사진</h1>
+    <label class="btn main">추가<input id="file" type="file" accept="image/*" multiple hidden></label>
+    <button id="lock">잠금</button>
+  </header>
+  <p id="msg" role="status"></p>
+  <div id="grid"></div>
+</main>
+
+<div id="view" hidden>
+  <img id="big" alt="선택한 사진">
+  <div>
+    <button id="close">닫기</button>
+    <button id="down">다운로드</button>
+    <button id="del">삭제</button>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+let db, key, meta, current, timer;
+
+const wrap = r => new Promise((ok, no) => {
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+const store = (name, mode = 'readonly') =>
+  db.transaction(name, mode).objectStore(name);
+const save = (name, value) => new Promise((ok, no) => {
+  const tx = db.transaction(name, 'readwrite');
+  tx.objectStore(name).put(value);
+  tx.oncomplete = ok;
+  tx.onerror = tx.onabort = () => no(tx.error);
+});
+
+async function makeKey(password, salt) {
+  const base = await crypto.subtle.importKey(
+    'raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    {name:'PBKDF2', salt, iterations:600000, hash:'SHA-256'},
+    base, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+async function encrypt(data, k) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return {iv, data: await crypto.subtle.encrypt({name:'AES-GCM', iv}, k, data)};
+}
+const decrypt = (x, k) =>
+  crypto.subtle.decrypt({name:'AES-GCM', iv:x.iv}, k, x.data);
+
+async function init() {
+  if (!window.crypto?.subtle) throw Error('HTTPS 주소로 열어 주세요.');
+  const req = indexedDB.open('private-photos', 1);
+  req.onupgradeneeded = () => {
+    req.result.createObjectStore('meta', {keyPath:'id'});
+    req.result.createObjectStore('photos', {keyPath:'id'});
+  };
+  db = await wrap(req);
+  meta = await wrap(store('meta').get('main'));
+  $('pw2').hidden = !!meta;
+  $('info').textContent = meta
+    ? '비밀번호를 입력하세요.'
+    : '새 비밀번호를 만드세요(10자 이상). 잊으면 복구할 수 없습니다.';
+  $('go').disabled = false;
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const pw = $('pw').value;
+  if (!meta && pw.length < 10)
+    return $('info').textContent = '10자 이상 입력하세요.';
+  if (!meta && pw !== $('pw2').value)
+    return $('info').textContent = '비밀번호가 서로 다릅니다.';
+  $('go').disabled = true;
+  $('info').textContent = '확인 중…';
+  try {
+    if (meta) {
+      const k = await makeKey(pw, meta.salt);
+      await decrypt(meta.check, k);
+      key = k;
+    } else {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const k = await makeKey(pw, salt);
+      const m = {id:'main', salt, check: await encrypt(enc.encode('ok'), k)};
+      await save('meta', m);
+      meta = m;
+      key = k;
+    }
+  } catch (err) {
+    $('info').textContent = meta
+      ? '비밀번호가 틀렸습니다.' : '저장 공간을 사용할 수 없습니다.';
+    $('go').disabled = false;
+    return;
+  }
+  $('pw').value = $('pw2').value = '';
+  $('login').hidden = true;
+  $('app').hidden = false;
+  navigator.storage?.persist?.().catch(() => {});
+  resetTimer();
+  try {
+    const ids = await wrap(store('photos').getAllKeys());
+    for (const id of ids.sort().reverse()) await show(id);
+    count();
+  } catch (err) {
+    $('msg').textContent = '일부 사진을 불러오지 못했습니다.';
+  }
+};
+
+async function show(id, first = false) {
+  const item = await wrap(store('photos').get(id));
+  const bytes = new Uint8Array(await decrypt(item, key));
+  const type = dec.decode(bytes.slice(1, 1 + bytes[0]));
+  const url = URL.createObjectURL(new Blob([bytes.slice(1 + bytes[0])], {type}));
+  const b = document.createElement('button');
+  const img = document.createElement('img');
+  img.src = url;
+  img.alt = '저장된 사진';
+  b.append(img);
+  b.onclick = () => {
+    current = {id, url, type, b};
+    $('big').src = url;
+    $('view').hidden = false;
+  };
+  first ? $('grid').prepend(b) : $('grid').append(b);
+}
+
+$('file').onchange = async e => {
+  const files = [...e.target.files];
+  let failed = 0;
+  for (const f of files) {
+    resetTimer();
+    $('msg').textContent = '암호화해서 저장 중…';
+    try {
+      if (!f.type.startsWith('image/')) throw Error();
+      const type = enc.encode(f.type);
+      const body = new Uint8Array(await f.arrayBuffer());
+      const all = new Uint8Array(1 + type.length + body.length);
+      all[0] = type.length;
+      all.set(type, 1);
+      all.set(body, 1 + type.length);
+      const id = Date.now() + '-' + crypto.randomUUID();
+      await save('photos', {id, ...await encrypt(all, key)});
+      await show(id, true);
+    } catch (err) { failed++; }
+  }
+  e.target.value = '';
+  count();
+  if (failed) $('msg').textContent += ` · ${failed}장 저장 실패`;
+};
+
+function count() {
+  const n = $('grid').children.length;
+  $('msg').textContent = n ? `${n}장 저장됨` : '추가를 눌러 사진을 저장하세요.';
+}
+$('close').onclick = () => $('view').hidden = true;
+$('down').onclick = () => {
+  const a = document.createElement('a');
+  a.href = current.url;
+  a.download = 'photo.' + current.type.split('/')[1].split('+')[0];
+  a.click();
+};
+$('del').onclick = async () => {
+  if (!confirm('이 사진을 삭제할까요? 되돌릴 수 없습니다.')) return;
+  await wrap(store('photos', 'readwrite').delete(current.id));
+  URL.revokeObjectURL(current.url);
+  current.b.remove();
+  $('view').hidden = true;
+  count();
+};
+
+const lock = () => location.reload();
+$('lock').onclick = lock;
+function resetTimer() {
+  clearTimeout(timer);
+  if (key) timer = setTimeout(lock, 3 * 60 * 1000);
+}
+['pointerdown','keydown','scroll'].forEach(n =>
+  addEventListener(n, resetTimer, {passive:true}));
+
+init().catch(e => $('info').textContent = '열 수 없습니다: ' + e.message);
+</script>
+</body>
+</html>
