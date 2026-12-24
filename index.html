@@ -465,5 +465,79 @@ function resetTimer() {
 
 init().catch(e => $('info').textContent = '열 수 없습니다: ' + e.message);
 </script>
+  <style>
+#big{touch-action:pinch-zoom;-webkit-user-select:none;user-select:none}
+#pos{position:absolute;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:1;padding:4px 12px;border-radius:14px;background:#000a;font-size:14px}
+</style>
+<script>
+(() => {
+  const img = $('big'), row = $('view').querySelector('div');
+  const pos = document.createElement('span');
+  const prev = document.createElement('button');
+  const next = document.createElement('button');
+  let start = null;
+  pos.id = 'pos';
+  prev.textContent = '‹';
+  next.textContent = '›';
+  prev.setAttribute('aria-label', '이전 사진');
+  next.setAttribute('aria-label', '다음 사진');
+  img.draggable = false;
+  $('view').append(pos);
+  row.prepend(prev);
+  row.append(next);
+
+  const ids = () => list().filter(id => tiles.has(id));
+  const near = step => {
+    const a = ids();
+    return a[a.indexOf(current.id) + step];
+  };
+  function go(step) {
+    const id = near(step);
+    if (!id) return;
+    tiles.get(id).click();
+    img.animate(
+      [{transform:`translateX(${step * 60}px)`, opacity:.4},
+       {transform:'none', opacity:1}],
+      {duration:160, easing:'ease-out'});
+  }
+  prev.onclick = () => go(-1);
+  next.onclick = () => go(1);
+
+  img.addEventListener('load', () => {
+    const a = ids(), i = a.indexOf(current.id);
+    pos.textContent = `${i + 1} / ${a.length}`;
+    prev.disabled = i <= 0;
+    next.disabled = i >= a.length - 1;
+  });
+
+  const reset = () => { start = null; img.style.transform = ''; };
+  img.addEventListener('pointerdown', e => {
+    // 두 손가락 확대 중에는 넘기지 않습니다.
+    if (!e.isPrimary || (window.visualViewport?.scale || 1) > 1.05) return reset();
+    if (e.button) return;
+    start = {x:e.clientX, y:e.clientY};
+    img.setPointerCapture(e.pointerId);
+  });
+  img.addEventListener('pointermove', e => {
+    if (!start || !e.isPrimary) return;
+    const dx = e.clientX - start.x;
+    const move = near(dx < 0 ? 1 : -1) ? dx : dx / 4;
+    img.style.transform = `translateX(${move}px)`;
+  });
+  img.addEventListener('pointerup', e => {
+    if (!start || !e.isPrimary) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    reset();
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) go(dx < 0 ? 1 : -1);
+  });
+  img.addEventListener('pointercancel', reset);
+
+  addEventListener('keydown', e => {
+    if ($('view').hidden) return;
+    if (e.key === 'ArrowLeft') go(-1);
+    if (e.key === 'ArrowRight') go(1);
+  });
+})();
+</script>
 </body>
 </html>
