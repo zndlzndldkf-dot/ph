@@ -539,5 +539,198 @@ init().catch(e => $('info').textContent = '열 수 없습니다: ' + e.message);
   });
 })();
 </script>
+  <style>
+#backupRow{display:flex;gap:8px;padding:0 12px 12px}
+#backupRow button{padding:8px 13px;font-size:14px}
+</style>
+<script>
+(() => {
+  const MAGIC = 'PBOX1\n';
+  const make = (tag, text) => {
+    const x = document.createElement(tag);
+    if (text) x.textContent = text;
+    return x;
+  };
+  const row = make('div'), out = make('button', '백업'), inn = make('button', '복원');
+  const pick = make('input');
+  row.id = 'backupRow';
+  pick.type = 'file';
+  pick.hidden = true;
+  row.append(out, inn, pick);
+  $('grid').before(row);
+
+  const say = t => { $('msg').textContent = t; };
+  const b64 = x => {
+    let s = '';
+    for (const n of new Uint8Array(x)) s += String.fromCharCode(n);
+    return btoa(s);
+  };
+  const raw = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const pack = x => ({iv:b64(x.iv), data:b64(x.data)});
+  const unpack = x => ({iv:raw(x.iv), data:raw(x.data)});
+  const busy = on => {
+    ready = !on;
+    $('tools').hidden = on;
+    out.disabled = inn.disabled = on;
+  };
+
+  function dialog(title, text) {
+    const d = make('dialog'), f = make('form'), p = make('p', text);
+    const ok = make('button'), no = make('button', '취소');
+    ok.className = 'main';
+    no.type = 'button';
+    no.onclick = () => d.close();
+    f.append(make('h2', title), p, ok, no);
+    d.append(f);
+    d.addEventListener('close', () => d.remove());
+    document.body.append(d);
+    return {d, f, p, ok};
+  }
+
+  /* 백업 */
+  out.onclick = async () => {
+    if (!ready || selecting) return;
+    if (!layout.order.length) return say('백업할 사진이 없습니다.');
+    busy(true);
+    try {
+      await saveLayout();
+      const saved = await wrap(store('meta').get('layout'));
+      if (!saved) throw Error();
+      const photos = [], parts = [];
+      for (const id of layout.order) {
+        resetTimer();
+        say(`백업 준비 중… ${photos.length + 1} / ${layout.order.length}`);
+        const x = await wrap(store('photos').get(id));
+        photos.push({id, iv:b64(x.iv), size:x.data.byteLength});
+        parts.push(new Blob([x.data]));
+      }
+      const head = enc.encode(JSON.stringify({
+        salt:b64(meta.salt), check:pack(meta.check), layout:pack(saved), photos}));
+      const len = new DataView(new ArrayBuffer(4));
+      len.setUint32(0, head.length);
+      const day = new Date().toLocaleDateString('sv-SE');
+      const file = new File([MAGIC, len.buffer, head, ...parts],
+        `backup-${day}.pbox`, {type:'application/octet-stream'});
+      status();
+      offer(file, photos.length);
+    } catch (err) {
+      say('백업 파일을 만들지 못했습니다.');
+    }
+    busy(false);
+  };
+
+  function offer(file, n) {
+    const mb = (file.size / 1048576).toFixed(1);
+    const {d, f, ok} = dialog('백업 준비 완료', `사진 ${n}장 · ${mb}MB`);
+    ok.textContent = '파일 저장';
+    f.onsubmit = async e => {
+      e.preventDefault();
+      if (navigator.canShare?.({files:[file]})) {
+        try {
+          await navigator.share({files:[file]});
+          return d.close();
+        } catch (err) {
+          if (err.name === 'AbortError') return;
+        }
+      }
+      const a = make('a'), url = URL.createObjectURL(file);
+      a.href = url;
+      a.download = file.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+      d.close();
+    };
+    d.showModal();
+  }
+
+  /* 복원 */
+  inn.onclick = () => { if (ready && !selecting) pick.click(); };
+  pick.onchange = async () => {
+    const file = pick.files[0];
+    pick.value = '';
+    if (!file || !ready) return;
+    busy(true);
+    let result;
+    try { result = await restore(file); }
+    catch (err) { result = '백업 파일이 아니거나 손상되었습니다.'; }
+    busy(false);
+    setSelecting(false);
+    if (result) say(result);
+  };
+
+  function askKey(h) {
+    return new Promise(done => {
+      const {d, f, p, ok} = dialog('백업 비밀번호',
+        '백업을 만들 때 쓰던 사진함 비밀번호를 입력하세요.');
+      const input = make('input');
+      input.type = 'password';
+      input.required = true;
+      input.setAttribute('aria-label', '백업 비밀번호');
+      p.after(input);
+      ok.textContent = '복원';
+      let result = null;
+      d.addEventListener('close', () => done(result));
+      f.onsubmit = async e => {
+        e.preventDefault();
+        ok.disabled = true;
+        p.textContent = '확인 중…';
+        try {
+          const k = await makeKey(input.value, raw(h.salt));
+          await decrypt(unpack(h.check), k);
+          result = k;
+          d.close();
+        } catch (err) {
+          p.textContent = '비밀번호가 틀렸습니다.';
+          ok.disabled = false;
+        }
+      };
+      d.showModal();
+    });
+  }
+
+  async function restore(file) {
+    const first = await file.slice(0, 10).arrayBuffer();
+    if (dec.decode(first.slice(0, 6)) !== MAGIC) throw Error();
+    const size = new DataView(first).getUint32(6);
+    const h = JSON.parse(await file.slice(10, 10 + size).text());
+    let at = 10 + size;
+    if (at + h.photos.reduce((n, x) => n + x.size, 0) !== file.size) throw Error();
+
+    const k = h.salt === b64(meta.salt) ? key : await askKey(h);
+    if (!k) return '복원을 취소했습니다.';
+    const old = JSON.parse(dec.decode(await decrypt(unpack(h.layout), k)));
+    const have = new Set(layout.order), added = new Set();
+    let same = 0, failed = 0, i = 0;
+
+    for (const x of h.photos) {
+      resetTimer();
+      say(`복원 중… ${++i} / ${h.photos.length}`);
+      const part = file.slice(at, at + x.size);
+      at += x.size;
+      try {
+        const plain = await decrypt({iv:raw(x.iv), data:await part.arrayBuffer()}, k);
+        if (have.has(x.id)) { same++; continue; }
+        await save('photos', {id:x.id, ...await encrypt(plain, key)});
+        added.add(x.id);
+        await loadTile(x.id);
+      } catch (err) { failed++; }
+    }
+
+    const sorted = old.order.filter(id => added.has(id));
+    layout.order.push(...sorted, ...[...added].filter(id => !sorted.includes(id)));
+    const all = new Set(layout.order);
+    for (const a of old.albums) {
+      const mine = layout.albums.find(b => b.id === a.id);
+      if (mine) mine.ids.push(
+        ...a.ids.filter(id => added.has(id) && !mine.ids.includes(id)));
+      else layout.albums.push({...a, ids:a.ids.filter(id => all.has(id))});
+    }
+    album = null;
+    await saveLayout();
+    return `${added.size}장 복원 · ${same}장은 이미 있음` +
+      (failed ? ` · ${failed}장 실패` : '');
+  }
+})();
+</script>
 </body>
 </html>
