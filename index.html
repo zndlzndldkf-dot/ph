@@ -4,31 +4,43 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>비밀 사진함</title>
+<title>내 사진함</title>
 <style>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;font-family:system-ui,sans-serif;background:#14171c;color:#eef1f5}
 #login{max-width:340px;margin:20vh auto 0;padding:20px;display:grid;gap:12px}
-h1{font-size:22px;margin:0}
+h1,h2{font-size:20px;margin:0}
 p{margin:0;color:#aab3c0;line-height:1.5}
-input,button,.btn{font:inherit;padding:12px 14px;border-radius:10px;border:1px solid #39414d;background:#20252d;color:inherit}
-button,.btn{cursor:pointer}
+input,button,.btn{font:inherit;padding:11px 13px;border-radius:10px;border:1px solid #39414d;background:#20252d;color:inherit}
+button,.btn{cursor:pointer;white-space:nowrap}
 .main{background:#3fb68b;border-color:#3fb68b;color:#08150f;font-weight:600}
-header{position:sticky;top:0;display:flex;gap:8px;align-items:center;padding:12px;background:#14171c}
-header h1{flex:1;font-size:18px}
-#msg{padding:0 12px 12px}
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:4px;padding:0 4px}
-#grid button{padding:0;border:0;aspect-ratio:1;overflow:hidden;border-radius:4px}
-#grid img{width:100%;height:100%;object-fit:cover;display:block}
-#view{position:fixed;inset:0;background:#000;display:flex;flex-direction:column}
+header{position:sticky;top:0;z-index:2;background:#14171c;padding:10px}
+.row{display:flex;gap:8px;align-items:center}
+.row h1{flex:1;font-size:18px}
+#albums{display:flex;gap:8px;overflow-x:auto;padding-top:10px}
+#albums button{flex:none;padding:8px 13px;border-radius:20px}
+#albums .on{background:#eef1f5;color:#14171c}
+#msg{padding:0 12px 10px}
+#dropAlbum{margin:0 12px 12px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:4px;padding:0 4px 100px}
+#grid button{padding:0;border:0;aspect-ratio:1;overflow:hidden;border-radius:4px;touch-action:manipulation;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+#grid img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+#grid .drag{outline:3px solid #3fb68b;outline-offset:-3px;opacity:.65}
+#grid .picked{outline:4px solid #3fb68b;outline-offset:-4px}
+#grid .picked img{opacity:.5}
+#bar{position:fixed;bottom:0;left:0;right:0;z-index:3;display:flex;gap:8px;overflow-x:auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:#20252d}
+#view{position:fixed;inset:0;z-index:4;background:#000;display:flex;flex-direction:column}
 #view img{flex:1;min-height:0;width:100%;object-fit:contain}
-#view div{display:flex;gap:8px;padding:12px;justify-content:center}
+#view div{display:flex;gap:8px;padding:12px 12px 24px;justify-content:center}
+dialog{width:min(340px,90vw);border:0;border-radius:14px;padding:18px;background:#1b2027;color:inherit}
+dialog::backdrop{background:#000a}
+dialog form,#choices{display:grid;gap:10px}
 </style>
 </head>
 <body>
 <form id="login">
-  <h1>비밀 사진함</h1>
+  <h1>내 사진함</h1>
   <p id="info">불러오는 중…</p>
   <input id="pw" type="password" placeholder="비밀번호" aria-label="비밀번호" required>
   <input id="pw2" type="password" placeholder="비밀번호 확인" aria-label="비밀번호 확인" hidden>
@@ -37,13 +49,36 @@ header h1{flex:1;font-size:18px}
 
 <main id="app" hidden>
   <header>
-    <h1>내 사진</h1>
-    <label class="btn main">추가<input id="file" type="file" accept="image/*" multiple hidden></label>
-    <button id="lock">잠금</button>
+    <div class="row">
+      <h1>내 사진</h1>
+      <div id="tools" class="row" hidden>
+        <label class="btn main">추가<input id="file" type="file" accept="image/*" multiple hidden></label>
+        <button id="select">선택</button>
+      </div>
+      <button id="lock">잠금</button>
+    </div>
+    <div id="albums"></div>
   </header>
   <p id="msg" role="status"></p>
+  <button id="dropAlbum" hidden>이 앨범 해제</button>
   <div id="grid"></div>
 </main>
+
+<div id="bar" hidden>
+  <button id="toAlbum" class="main">앨범에 넣기</button>
+  <button id="outAlbum">앨범에서 빼기</button>
+  <button id="delMany">삭제</button>
+</div>
+
+<dialog id="dlg">
+  <form id="albumForm">
+    <h2>앨범에 넣기</h2>
+    <div id="choices"></div>
+    <input id="albumName" placeholder="새 앨범 이름" aria-label="새 앨범 이름" maxlength="40" required>
+    <button class="main">새 앨범 만들기</button>
+    <button type="button" id="cancel">취소</button>
+  </form>
+</dialog>
 
 <div id="view" hidden>
   <img id="big" alt="선택한 사진">
@@ -58,19 +93,23 @@ header h1{flex:1;font-size:18px}
 const $ = id => document.getElementById(id);
 const enc = new TextEncoder(), dec = new TextDecoder();
 let db, key, meta, current, timer;
+let layout = {order:[], albums:[]};
+let album = null, ready = false, selecting = false;
+const picked = new Set(), tiles = new Map();
 
+/* ---------- 저장과 암호화 ---------- */
 const wrap = r => new Promise((ok, no) => {
   r.onsuccess = () => ok(r.result);
   r.onerror = () => no(r.error);
 });
-const store = (name, mode = 'readonly') =>
-  db.transaction(name, mode).objectStore(name);
-const save = (name, value) => new Promise((ok, no) => {
+const store = name => db.transaction(name).objectStore(name);
+const write = (name, fn) => new Promise((ok, no) => {
   const tx = db.transaction(name, 'readwrite');
-  tx.objectStore(name).put(value);
+  fn(tx.objectStore(name));
   tx.oncomplete = ok;
   tx.onerror = tx.onabort = () => no(tx.error);
 });
+const save = (name, value) => write(name, s => s.put(value));
 
 async function makeKey(password, salt) {
   const base = await crypto.subtle.importKey(
@@ -86,6 +125,16 @@ async function encrypt(data, k) {
 const decrypt = (x, k) =>
   crypto.subtle.decrypt({name:'AES-GCM', iv:x.iv}, k, x.data);
 
+let queue = Promise.resolve();
+function saveLayout() {
+  const text = JSON.stringify(layout);
+  queue = queue.then(async () =>
+    save('meta', {id:'layout', ...await encrypt(enc.encode(text), key)})
+  ).catch(() => { $('msg').textContent = '순서나 앨범을 저장하지 못했습니다.'; });
+  return queue;
+}
+
+/* ---------- 로그인 ---------- */
 async function init() {
   if (!window.crypto?.subtle) throw Error('HTTPS 주소로 열어 주세요.');
   const req = indexedDB.open('private-photos', 1);
@@ -135,16 +184,33 @@ $('login').onsubmit = async e => {
   $('app').hidden = false;
   navigator.storage?.persist?.().catch(() => {});
   resetTimer();
-  try {
-    const ids = await wrap(store('photos').getAllKeys());
-    for (const id of ids.sort().reverse()) await show(id);
-    count();
-  } catch (err) {
-    $('msg').textContent = '일부 사진을 불러오지 못했습니다.';
-  }
+  try { await loadAll(); }
+  catch (err) { $('msg').textContent = '사진을 불러오지 못했습니다. 다시 열어 주세요.'; }
 };
 
-async function show(id, first = false) {
+async function loadAll() {
+  $('msg').textContent = '불러오는 중…';
+  const ids = await wrap(store('photos').getAllKeys());
+  const saved = await wrap(store('meta').get('layout'));
+  if (saved) layout = JSON.parse(dec.decode(await decrypt(saved, key)));
+  const exists = new Set(ids), known = new Set(layout.order);
+  layout.order = [
+    ...ids.filter(id => !known.has(id)).sort().reverse(),
+    ...layout.order.filter(id => exists.has(id))
+  ];
+  for (const a of layout.albums) a.ids = a.ids.filter(id => exists.has(id));
+  let failed = 0;
+  for (const id of layout.order) {
+    try { $('grid').append(await loadTile(id)); }
+    catch (err) { failed++; }
+  }
+  ready = true;
+  $('tools').hidden = false;
+  render();
+  if (failed) $('msg').textContent += ` · ${failed}장 불러오기 실패`;
+}
+
+async function loadTile(id) {
   const item = await wrap(store('photos').get(id));
   const bytes = new Uint8Array(await decrypt(item, key));
   const type = dec.decode(bytes.slice(1, 1 + bytes[0]));
@@ -153,18 +219,182 @@ async function show(id, first = false) {
   const img = document.createElement('img');
   img.src = url;
   img.alt = '저장된 사진';
+  img.draggable = false;
+  b.dataset.id = id;
   b.append(img);
   b.onclick = () => {
-    current = {id, url, type, b};
+    if (!ready || justDragged) return;
+    if (selecting) {
+      picked.has(id) ? picked.delete(id) : picked.add(id);
+      b.classList.toggle('picked', picked.has(id));
+      return status();
+    }
+    current = {id, url, type};
     $('big').src = url;
     $('view').hidden = false;
   };
-  first ? $('grid').prepend(b) : $('grid').append(b);
+  tiles.set(id, b);
+  return b;
 }
 
+/* ---------- 화면 ---------- */
+const list = () => album ? album.ids : layout.order;
+
+function render() {
+  $('grid').replaceChildren(...list().map(id => tiles.get(id)).filter(Boolean));
+  $('albums').replaceChildren(
+    chip('전체', null, layout.order.length),
+    ...layout.albums.map(a => chip(a.name, a, a.ids.length)));
+  $('dropAlbum').hidden = !album || selecting;
+  $('outAlbum').hidden = !album;
+  status();
+}
+function chip(name, a, n) {
+  const b = document.createElement('button');
+  b.textContent = `${name} ${n}`;
+  b.classList.toggle('on', album === a);
+  b.onclick = () => {
+    if (!ready) return;
+    album = a;
+    setSelecting(false);
+  };
+  return b;
+}
+function status() {
+  const n = $('grid').children.length;
+  $('msg').textContent = selecting
+    ? `${picked.size}장 선택됨`
+    : n ? `${n}장 · 꾹 눌러 순서 변경` : '사진이 없습니다.';
+}
+function setSelecting(on) {
+  selecting = on;
+  picked.clear();
+  tiles.forEach(b => b.classList.remove('picked'));
+  $('select').textContent = on ? '취소' : '선택';
+  $('bar').hidden = !on;
+  render();
+}
+$('select').onclick = () => setSelecting(!selecting);
+
+/* ---------- 꾹 눌러 순서 변경 ---------- */
+let press = null, drag = null, justDragged = false, scroller;
+
+$('grid').addEventListener('pointerdown', e => {
+  const b = e.target.closest('button');
+  if (!b || !ready || selecting || press || e.button) return;
+  press = {b, id:e.pointerId, x:e.clientX, y:e.clientY, x0:e.clientX, y0:e.clientY};
+  press.timer = setTimeout(() => {
+    drag = b;
+    b.classList.add('drag');
+    navigator.vibrate?.(30);
+    scroller = setInterval(() => {
+      const top = $('grid').getBoundingClientRect().top;
+      if (press.y < 130 && top < 130) scrollBy(0, -8);
+      else if (press.y > innerHeight - 70) scrollBy(0, 8);
+      else return;
+      moveDrag();
+    }, 16);
+  }, 400);
+});
+document.addEventListener('pointermove', e => {
+  if (!press || e.pointerId !== press.id) return;
+  press.x = e.clientX;
+  press.y = e.clientY;
+  if (drag) moveDrag();
+  else if (Math.hypot(press.x - press.x0, press.y - press.y0) > 8) endPress();
+});
+function moveDrag() {
+  const over = document.elementFromPoint(press.x, press.y)?.closest('#grid button');
+  if (!over || over === drag) return;
+  const grid = $('grid');
+  // 누르고 있는 사진은 그대로 두고 주변 사진을 옮깁니다.
+  if (drag.compareDocumentPosition(over) & Node.DOCUMENT_POSITION_FOLLOWING) {
+    let moved;
+    do {
+      moved = drag.nextElementSibling;
+      grid.insertBefore(moved, drag);
+    } while (moved !== over);
+  } else {
+    let moved;
+    do {
+      moved = drag.previousElementSibling;
+      grid.insertBefore(moved, drag.nextSibling);
+    } while (moved !== over);
+  }
+}
+function endPress() {
+  if (!press) return;
+  clearTimeout(press.timer);
+  clearInterval(scroller);
+  press = null;
+  if (!drag) return;
+  drag.classList.remove('drag');
+  drag = null;
+  justDragged = true;
+  setTimeout(() => justDragged = false, 350);
+  const shown = [...$('grid').children].map(b => b.dataset.id);
+  const next = [...shown, ...list().filter(id => !shown.includes(id))];
+  if (album) album.ids = next; else layout.order = next;
+  saveLayout();
+}
+for (const n of ['pointerup', 'pointercancel'])
+  document.addEventListener(n, e => {
+    if (press && e.pointerId === press.id) endPress();
+  });
+$('grid').addEventListener('touchmove', e => {
+  if (drag && e.cancelable) e.preventDefault();
+}, {passive:false});
+$('grid').addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------- 앨범 ---------- */
+$('toAlbum').onclick = () => {
+  if (!picked.size) return $('msg').textContent = '사진을 먼저 선택하세요.';
+  $('choices').replaceChildren(...layout.albums.map(a => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = a.name;
+    b.onclick = () => putInAlbum(a);
+    return b;
+  }));
+  $('albumName').value = '';
+  $('dlg').showModal();
+};
+$('albumForm').onsubmit = e => {
+  e.preventDefault();
+  const name = $('albumName').value.trim();
+  if (!name) return;
+  const a = {id:crypto.randomUUID(), name, ids:[]};
+  layout.albums.push(a);
+  putInAlbum(a);
+};
+$('cancel').onclick = () => $('dlg').close();
+function putInAlbum(a) {
+  a.ids.push(...layout.order.filter(id => picked.has(id) && !a.ids.includes(id)));
+  $('dlg').close();
+  album = a;
+  setSelecting(false);
+  saveLayout();
+}
+$('outAlbum').onclick = () => {
+  if (!album || !picked.size) return;
+  album.ids = album.ids.filter(id => !picked.has(id));
+  setSelecting(false);
+  saveLayout();
+};
+$('dropAlbum').onclick = () => {
+  if (!confirm('앨범만 해제할까요? 사진은 전체에 남습니다.')) return;
+  layout.albums = layout.albums.filter(a => a !== album);
+  album = null;
+  render();
+  saveLayout();
+};
+
+/* ---------- 추가, 다운로드, 삭제 ---------- */
 $('file').onchange = async e => {
-  const files = [...e.target.files];
+  const files = [...e.target.files], target = album, added = [];
   let failed = 0;
+  ready = false;
+  $('tools').hidden = true;
   for (const f of files) {
     resetTimer();
     $('msg').textContent = '암호화해서 저장 중…';
@@ -178,18 +408,43 @@ $('file').onchange = async e => {
       all.set(body, 1 + type.length);
       const id = Date.now() + '-' + crypto.randomUUID();
       await save('photos', {id, ...await encrypt(all, key)});
-      await show(id, true);
+      added.push(id);
+      await loadTile(id);
     } catch (err) { failed++; }
   }
   e.target.value = '';
-  count();
-  if (failed) $('msg').textContent += ` · ${failed}장 저장 실패`;
+  layout.order.unshift(...added);
+  if (target) target.ids.unshift(...added);
+  await saveLayout();
+  ready = true;
+  $('tools').hidden = false;
+  setSelecting(false);
+  if (failed) $('msg').textContent += ` · ${failed}장 처리 실패`;
 };
 
-function count() {
-  const n = $('grid').children.length;
-  $('msg').textContent = n ? `${n}장 저장됨` : '추가를 눌러 사진을 저장하세요.';
+async function removePhotos(ids) {
+  if (!ids.length ||
+      !confirm(`${ids.length}장을 완전히 삭제할까요? 되돌릴 수 없습니다.`)) return;
+  try {
+    await write('photos', s => ids.forEach(id => s.delete(id)));
+  } catch (err) {
+    alert('삭제하지 못했습니다.');
+    return;
+  }
+  const gone = new Set(ids);
+  layout.order = layout.order.filter(id => !gone.has(id));
+  for (const a of layout.albums) a.ids = a.ids.filter(id => !gone.has(id));
+  for (const id of ids) {
+    const b = tiles.get(id);
+    if (b) URL.revokeObjectURL(b.firstChild.src);
+    tiles.delete(id);
+  }
+  $('view').hidden = true;
+  setSelecting(false);
+  saveLayout();
 }
+$('delMany').onclick = () => removePhotos([...picked]);
+$('del').onclick = () => removePhotos([current.id]);
 $('close').onclick = () => $('view').hidden = true;
 $('down').onclick = () => {
   const a = document.createElement('a');
@@ -197,15 +452,8 @@ $('down').onclick = () => {
   a.download = 'photo.' + current.type.split('/')[1].split('+')[0];
   a.click();
 };
-$('del').onclick = async () => {
-  if (!confirm('이 사진을 삭제할까요? 되돌릴 수 없습니다.')) return;
-  await wrap(store('photos', 'readwrite').delete(current.id));
-  URL.revokeObjectURL(current.url);
-  current.b.remove();
-  $('view').hidden = true;
-  count();
-};
 
+/* ---------- 잠금 ---------- */
 const lock = () => location.reload();
 $('lock').onclick = lock;
 function resetTimer() {
